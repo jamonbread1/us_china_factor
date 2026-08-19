@@ -106,16 +106,93 @@ def call_with_proxy_fallback(fn, *args, disable_proxy=False, **kwargs):
             return fn(*args, **kwargs)
 
 
+_UA = {"User-Agent": "Mozilla/5.0", "Accept": "*/*"}
+
+
 def fetch_stooq_csv(symbol: str, timeout: int = 20) -> pd.DataFrame:
-    """Stooq 日线。symbol 例: usdcnh, gc.f, cl.f, gld.us, xlk.us"""
-    url = f"https://stooq.com/q/d/l/?s={symbol.lower()}&i=d"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    """Stooq 日线。期货（gc.f/cl.f）官方不允许 CSV，不要走这条。"""
+    symbol = symbol.lower()
+    urls = [
+        f"https://stooq.com/q/d/l/?s={symbol}&i=d",
+        f"https://stooq.pl/q/d/l/?s={symbol}&i=d",
+    ]
+    last = None
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers={**_UA, "Referer": "https://stooq.com/"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+            text = raw.decode("utf-8", errors="replace").strip()
+            preview = " ".join(text.split())[:120]
+            lowered = text.lower()
+            if (
+                not text
+                or lowered.startswith("<")
+                or "not found" in lowered
+                or "exceeded" in lowered
+                or "no data" in lowered
+            ):
+                last = RuntimeError(f"Stooq rejected {symbol}: {preview or 'empty'}")
+                continue
+            df = pd.read_csv(io.StringIO(text))
+            if df.empty or len(df.columns) < 2:
+                last = RuntimeError(f"Stooq empty table for {symbol}: {preview}")
+                continue
+            return df
+        except Exception as exc:
+            last = exc
+    raise RuntimeError(last)
+
+
+def parse_yahoo_chart(payload: dict) -> pd.DataFrame:
+    chart = payload.get("chart") or {}
+    if chart.get("error"):
+        raise RuntimeError(f"Yahoo error: {chart['error']}")
+    results = chart.get("result") or []
+    if not results:
+        raise RuntimeError("Yahoo chart result empty")
+    result = results[0]
+    ts = result.get("timestamp") or []
+    quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+    close = quote.get("close") or (result.get("indicators") or {}).get("adjclose", [{}])[0].get("adjclose")
+    if not ts or close is None:
+        raise RuntimeError("Yahoo chart missing timestamp/close")
+    out = pd.DataFrame({"Date": pd.to_datetime(ts, unit="s", utc=True).tz_localize(None).normalize(), "Close": close})
+    return out.dropna()
+
+
+def fetch_yahoo_daily(symbol: str, start=None, end=None, timeout: int = 20) -> pd.DataFrame:
+    """Yahoo v8 chart，开加速器时通常比东财/Stooq 期货更稳。"""
+    encoded = urllib.parse.quote(symbol, safe="")
+    if start is None:
+        query = "interval=1d&range=max"
+    else:
+        p1 = int(pd.Timestamp(start).timestamp())
+        p2 = int((pd.Timestamp(end) + pd.Timedelta(days=3)).timestamp())
+        query = f"period1={p1}&period2={p2}&interval=1d"
+    last = None
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        url = f"https://{host}/v8/finance/chart/{encoded}?{query}"
+        try:
+            req = urllib.request.Request(url, headers={**_UA, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            df = parse_yahoo_chart(payload)
+            if df.empty:
+                raise RuntimeError("Yahoo parsed empty")
+            return df
+        except Exception as exc:
+            last = exc
+    raise RuntimeError(f"Yahoo failed for {symbol}: {last}")
+
+
+def fetch_fred_csv(series_id: str, timeout: int = 20) -> pd.DataFrame:
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+    req = urllib.request.Request(url, headers=_UA)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-    text = raw.decode("utf-8", errors="replace").strip()
-    if not text or text.lower().startswith("<!") or "not found" in text.lower():
-        raise RuntimeError(f"Stooq empty/invalid for {symbol}")
-    df = pd.read_csv(io.StringIO(text))
-    if df.empty:
-        raise RuntimeError(f"Stooq empty for {symbol}")
-    return df
+        df = pd.read_csv(io.BytesIO(resp.read()))
+    if df.empty or len(df.columns) < 2:
+        raise RuntimeError(f"FRED empty for {series_id}")
+    df = df.rename(columns={df.columns[0]: "Date", df.columns[1]: "Close"})
+    df["Close"] = pd.to_numeric(df["Close"], errors="coerce")
+    return df.dropna()

@@ -63,7 +63,7 @@ python run_research.py --intl --data-only
 python run_research.py --offline
 ```
 
-`--intl` 的数据源：沪深300/美股指数/美债走新浪，VIX 走 CBOE，人民币/黄金/原油/行业 ETF 走 Stooq。QVIX 仍会试一次，失败就跳过，不阻塞。数据进 `output/cache/` 和 `output/master_dataset.csv` 后，`--offline` 只做计算。
+`--intl` 的数据源：沪深300/美股指数/美债走新浪，VIX 走 CBOE，人民币/黄金/原油/行业 ETF 走 Yahoo（Stooq 期货本身不提供 CSV）。QVIX 仍会试一次，失败就跳过。数据进 `output/cache/` 和 `output/master_dataset.csv` 后，`--offline` 只做计算。
 
 测试：
 

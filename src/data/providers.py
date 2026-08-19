@@ -10,7 +10,9 @@ import pandas as pd
 
 from .net import (
     call_with_proxy_fallback,
+    fetch_fred_csv,
     fetch_stooq_csv,
+    fetch_yahoo_daily,
     format_fetch_hint,
     looks_like_dropped_connection,
     looks_like_eastmoney,
@@ -132,6 +134,32 @@ class DataCatalog:
         raw = self._get(cache_name, fetch_stooq_csv, stooq_symbol)
         return self._slice(normalize_price(raw, prefix))
 
+    def _intl(self, prefix, yahoo_symbols, stooq_symbols=(), fred_id=None):
+        """国际源：Yahoo -> Stooq 现货/ETF -> 可选 FRED。不走东财。"""
+        errors = []
+        for ys in yahoo_symbols:
+            try:
+                print(f"[data] {prefix} via Yahoo {ys}")
+                key = f"{prefix}_yh_{ys.replace('=', '_').replace('.', '_')}"
+                raw = self._get(key, fetch_yahoo_daily, ys, self.start, self.end, tries=2)
+                return self._slice(normalize_price(raw, prefix))
+            except Exception as exc:
+                errors.append(f"yahoo {ys}: {exc}")
+        for ss in stooq_symbols:
+            try:
+                print(f"[data] {prefix} via Stooq {ss}")
+                return self._stooq(f"{prefix}_stooq_{ss.replace('.', '_')}", ss, prefix)
+            except Exception as exc:
+                errors.append(f"stooq {ss}: {exc}")
+        if fred_id:
+            try:
+                print(f"[data] {prefix} via FRED {fred_id}")
+                raw = self._get(f"{prefix}_fred_{fred_id}", fetch_fred_csv, fred_id, tries=2)
+                return self._slice(normalize_price(raw, prefix))
+            except Exception as exc:
+                errors.append(f"fred {fred_id}: {exc}")
+        raise RuntimeError(" ; ".join(errors))
+
     def aligned_source(self, target, source, value_cols=None):
         """A 股 T 日只合并严格早于 T 的源市场数据，禁止同日/未来对齐。"""
         t = target.sort_values("date").copy()
@@ -150,7 +178,7 @@ class DataCatalog:
 
     def us_stock(self, symbol, name):
         if self.prefer_intl:
-            return self._stooq(f"{name}_stooq", f"{symbol.lower()}.us", name)
+            return self._intl(name, [symbol], [f"{symbol.lower()}.us"])
         try:
             raw = self._get(
                 name, _require_ak().stock_us_hist, symbol=symbol, period="daily",
@@ -161,8 +189,8 @@ class DataCatalog:
             )
             return self._slice(normalize_price(raw, name))
         except Exception as exc:
-            print(f"[data] {name} eastmoney/akshare failed, fallback Stooq ({symbol.lower()}.us): {exc}")
-            return self._stooq(f"{name}_stooq", f"{symbol.lower()}.us", name)
+            print(f"[data] {name} eastmoney failed, fallback intl {symbol}: {exc}")
+            return self._intl(name, [symbol], [f"{symbol.lower()}.us"])
 
     def cn_hs300(self):
         try:
@@ -177,20 +205,13 @@ class DataCatalog:
 
     def fx_usdcnh(self):
         if self.prefer_intl:
-            print("[data] usdcnh via Stooq (skip eastmoney)")
-            return self._stooq("usdcnh_stooq", "usdcnh", "usdcnh")
-        errors = []
+            return self._intl("usdcnh", ["USDCNH=X", "CNH=X"], ["usdcnh"])
         try:
             raw = self._get("usdcnh", _require_ak().forex_hist_em, symbol="USDCNH", tries=2)
             return self._slice(normalize_price(raw, "usdcnh", date_col="日期", price_col="最新价"))
         except Exception as exc:
-            errors.append(f"eastmoney: {exc}")
-        try:
-            print("[data] usdcnh eastmoney failed, fallback Stooq usdcnh")
-            return self._stooq("usdcnh_stooq", "usdcnh", "usdcnh")
-        except Exception as exc:
-            errors.append(f"stooq: {exc}")
-        raise RuntimeError(" ; ".join(errors))
+            print(f"[data] usdcnh eastmoney failed, fallback intl: {exc}")
+            return self._intl("usdcnh", ["USDCNH=X", "CNH=X"], ["usdcnh"])
 
     def us10y(self):
         raw = self._get("us10y", _require_ak().bond_gb_us_sina, symbol="美国10年期国债")
@@ -235,30 +256,19 @@ class DataCatalog:
         raise RuntimeError(f"VIX external sources unavailable: {last}")
 
     def commodity_proxy(self, symbol, name):
-        """国际期货 / ETF。--intl 只走 Stooq，不碰东财。"""
-        stooq_symbol = {"gold": "gc.f", "oil": "cl.f"}[name]
+        """黄金/原油：Yahoo 期货或 ETF，不用东财，也不用 Stooq 期货（官方禁 CSV）。"""
+        yahoo = {"gold": ["GC=F", "GLD"], "oil": ["CL=F", "USO"]}[name]
+        stooq = {"gold": ["xauusd", "gld.us"], "oil": ["uso.us"]}[name]
+        fred = {"gold": None, "oil": "DCOILWTICO"}[name]
         if self.prefer_intl:
-            print(f"[data] {name} via Stooq {stooq_symbol} (skip eastmoney)")
-            return self._stooq(f"{name}_stooq", stooq_symbol, name)
-        errors = []
+            return self._intl(name, yahoo, stooq, fred_id=fred)
         try:
             raw = self._get(f"{name}_global", _require_ak().futures_global_hist_em, symbol=symbol, tries=2)
             out = normalize_price(raw, name, date_col="日期", price_col="最新价")
             return self._slice(out)
         except Exception as exc:
-            errors.append(f"futures: {exc}")
-        etf = {"gold": "GLD", "oil": "USO"}[name]
-        try:
-            print(f"[data] {name} futures failed, try ETF {etf}")
-            return self.us_stock(etf, name)
-        except Exception as exc:
-            errors.append(f"etf {etf}: {exc}")
-        try:
-            print(f"[data] {name} ETF failed, fallback Stooq {stooq_symbol}")
-            return self._stooq(f"{name}_stooq", stooq_symbol, name)
-        except Exception as exc:
-            errors.append(f"stooq: {exc}")
-        raise RuntimeError(" ; ".join(errors))
+            print(f"[data] {name} eastmoney futures failed, fallback intl: {exc}")
+            return self._intl(name, yahoo, stooq, fred_id=fred)
 
     def qvix_300(self):
         raw = self._get("qvix300", _require_ak().index_option_300index_qvix, tries=2)
@@ -303,7 +313,7 @@ class DataCatalog:
         if self.no_proxy:
             print("[data] --no-proxy: ignore HTTP(S)_PROXY for this run")
         if self.prefer_intl:
-            print("[data] --intl: skip Eastmoney; use Sina + CBOE + Stooq")
+            print("[data] --intl: skip Eastmoney; use Sina + CBOE + Yahoo")
         cn = self.cn_hs300()[["date", "cn_close", "cn_ret1"]].sort_values("date")
         jobs = []
         for name, symbol in cfg.get("us", {}).items():
