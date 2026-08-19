@@ -1,0 +1,80 @@
+start_date: "2016-01-01"
+end_date: "2026-08-18"
+
+target:
+  name: "HS300"
+  symbol: "sh000300"
+
+us:
+  sp500: ".INX"
+  nasdaq: ".IXIC"
+  dow: ".DJI"
+  ndx: ".NDX"
+
+special:
+  vix: true
+  usdcnh: true
+  us10y: true
+  qvix300: true
+  qvix50: true
+  qvix500: true
+  gold: true
+  oil: true
+  gold_symbol: "GC00Y"
+  oil_symbol: "CL00Y"
+
+sector_etfs:
+  enabled: true
+  symbols:
+    XLK: "tech"
+    XLF: "financials"
+    XLY: "discretionary"
+    XLP: "staples"
+    XLI: "industrials"
+    XLE: "energy"
+    XLV: "healthcare"
+    XLU: "utilities"
+    XLB: "materials"
+    XLRE: "realestate"
+    XLC: "communication"
+  groups:
+    growth_defensive:
+      long: [tech, discretionary, communication]
+      short: [staples, utilities, healthcare]
+    cyclical_defensive:
+      long: [industrials, financials, materials, energy]
+      short: [staples, utilities, healthcare]
+    tech_finance:
+      long: [tech, financials]
+      short: [utilities, staples]
+
+research:
+  oos_ratio: 0.30
+  rolling_windows: [20, 60, 120, 252]
+  lags: [-5, -3, -2, -1, 0, 1, 2, 3, 5]
+  horizons: [1, 2, 3, 5, 10]
+  min_obs: 120
+  winsorize_q: [0.01, 0.99]
+  transaction_cost_bps: 8
+  annual_days: 252
+  corr_methods: [pearson, spearman, kendall]
+  # 美国已收盘数据在 A 股开盘前已知，默认用当日 cn_ret1 作为 1 日收益。
+  entry_lag: 0
+  fdr_alpha: 0.10
+
+acceptance:
+  min_abs_ic: 0.03
+  min_rolling_positive_ratio: 0.55
+  min_oos_r2: 0.00
+  min_sharpe_after_cost: 0.00
+  max_fdr_q: 0.10
+
+walk_forward:
+  train_size: 756
+  test_size: 126
+  step: 126
+  embargo: 5
+  max_combo: 3
+  top_k: 8
+  min_ic: 0.03
+  n_jobs: 1
