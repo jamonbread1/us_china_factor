@@ -8,7 +8,14 @@ import urllib.request
 
 import pandas as pd
 
-from .net import call_with_proxy_fallback, fetch_stooq_csv, format_fetch_hint
+from .net import (
+    call_with_proxy_fallback,
+    fetch_stooq_csv,
+    format_fetch_hint,
+    looks_like_dropped_connection,
+    looks_like_eastmoney,
+    looks_like_proxy_error,
+)
 
 try:
     import akshare as ak
@@ -27,6 +34,9 @@ def retry(func, *args, tries=5, base_sleep=2.0, **kwargs):
         except Exception as exc:
             last = exc
             if i == tries - 1:
+                raise
+            # 对端主动掐线时继续连打只会更慢，最多再试一次。
+            if looks_like_dropped_connection(exc) and i >= 1:
                 raise
             time.sleep(base_sleep * (2 ** i))
     raise RuntimeError(last)
@@ -57,7 +67,16 @@ def _require_ak():
 
 
 class DataCatalog:
-    def __init__(self, start_date, end_date, cache_dir: Path, offline=False, max_workers=6, no_proxy=False):
+    def __init__(
+        self,
+        start_date,
+        end_date,
+        cache_dir: Path,
+        offline=False,
+        max_workers=6,
+        no_proxy=False,
+        prefer_intl=False,
+    ):
         self.start = pd.Timestamp(start_date).normalize()
         self.end = pd.Timestamp(end_date).normalize()
         self.cache = Path(cache_dir)
@@ -65,6 +84,7 @@ class DataCatalog:
         self.offline = offline
         self.max_workers = int(max_workers)
         self.no_proxy = bool(no_proxy)
+        self.prefer_intl = bool(prefer_intl)
 
     def _slice(self, df):
         if df is None or getattr(df, "empty", True) or "date" not in df.columns:
@@ -83,7 +103,7 @@ class DataCatalog:
     def _call(self, fn, *args, **kwargs):
         return call_with_proxy_fallback(fn, *args, disable_proxy=self.no_proxy, **kwargs)
 
-    def _get(self, name, fn, *args, **kwargs):
+    def _get(self, name, fn, *args, tries=5, **kwargs):
         path = self.cache / f"{name}.pkl"
         if path.exists():
             try:
@@ -97,9 +117,16 @@ class DataCatalog:
             if path.exists():
                 return pd.read_pickle(path)
             raise RuntimeError(f"offline 模式缺少缓存: {path}")
-        df = retry(self._call, fn, *args, **kwargs)
+        df = retry(lambda: self._call(fn, *args, **kwargs), tries=tries)
         df.to_pickle(path)
         return df
+
+    def _eastmoney_blocked(self, exc: BaseException) -> bool:
+        return (
+            looks_like_dropped_connection(exc)
+            or looks_like_eastmoney(exc)
+            or looks_like_proxy_error(exc)
+        )
 
     def _stooq(self, cache_name, stooq_symbol, prefix):
         raw = self._get(cache_name, fetch_stooq_csv, stooq_symbol)
@@ -122,17 +149,20 @@ class DataCatalog:
         return self._slice(normalize_price(raw, name))
 
     def us_stock(self, symbol, name):
+        if self.prefer_intl:
+            return self._stooq(f"{name}_stooq", f"{symbol.lower()}.us", name)
         try:
             raw = self._get(
                 name, _require_ak().stock_us_hist, symbol=symbol, period="daily",
                 start_date=self.start.strftime("%Y%m%d"),
                 end_date=self.end.strftime("%Y%m%d"),
                 adjust="",
+                tries=2,
             )
             return self._slice(normalize_price(raw, name))
         except Exception as exc:
-            print(f"[data] {name} eastmoney/akshare failed, fallback Stooq ({symbol}.us): {exc}")
-            return self._stooq(f"{name}_stooq", f"{symbol}.us", name)
+            print(f"[data] {name} eastmoney/akshare failed, fallback Stooq ({symbol.lower()}.us): {exc}")
+            return self._stooq(f"{name}_stooq", f"{symbol.lower()}.us", name)
 
     def cn_hs300(self):
         try:
@@ -146,9 +176,12 @@ class DataCatalog:
         return self._slice(normalize_price(raw, "cn"))
 
     def fx_usdcnh(self):
+        if self.prefer_intl:
+            print("[data] usdcnh via Stooq (skip eastmoney)")
+            return self._stooq("usdcnh_stooq", "usdcnh", "usdcnh")
         errors = []
         try:
-            raw = self._get("usdcnh", _require_ak().forex_hist_em, symbol="USDCNH")
+            raw = self._get("usdcnh", _require_ak().forex_hist_em, symbol="USDCNH", tries=2)
             return self._slice(normalize_price(raw, "usdcnh", date_col="日期", price_col="最新价"))
         except Exception as exc:
             errors.append(f"eastmoney: {exc}")
@@ -202,10 +235,14 @@ class DataCatalog:
         raise RuntimeError(f"VIX external sources unavailable: {last}")
 
     def commodity_proxy(self, symbol, name):
-        """国际期货 -> 商品 ETF -> Stooq 期货/现货。"""
+        """国际期货 / ETF。--intl 只走 Stooq，不碰东财。"""
+        stooq_symbol = {"gold": "gc.f", "oil": "cl.f"}[name]
+        if self.prefer_intl:
+            print(f"[data] {name} via Stooq {stooq_symbol} (skip eastmoney)")
+            return self._stooq(f"{name}_stooq", stooq_symbol, name)
         errors = []
         try:
-            raw = self._get(f"{name}_global", _require_ak().futures_global_hist_em, symbol=symbol)
+            raw = self._get(f"{name}_global", _require_ak().futures_global_hist_em, symbol=symbol, tries=2)
             out = normalize_price(raw, name, date_col="日期", price_col="最新价")
             return self._slice(out)
         except Exception as exc:
@@ -216,7 +253,6 @@ class DataCatalog:
             return self.us_stock(etf, name)
         except Exception as exc:
             errors.append(f"etf {etf}: {exc}")
-        stooq_symbol = {"gold": "gc.f", "oil": "cl.f"}[name]
         try:
             print(f"[data] {name} ETF failed, fallback Stooq {stooq_symbol}")
             return self._stooq(f"{name}_stooq", stooq_symbol, name)
@@ -225,15 +261,15 @@ class DataCatalog:
         raise RuntimeError(" ; ".join(errors))
 
     def qvix_300(self):
-        raw = self._get("qvix300", _require_ak().index_option_300index_qvix)
+        raw = self._get("qvix300", _require_ak().index_option_300index_qvix, tries=2)
         return self._slice(normalize_price(raw, "qvix300"))
 
     def qvix_50(self):
-        raw = self._get("qvix50", _require_ak().index_option_50etf_qvix)
+        raw = self._get("qvix50", _require_ak().index_option_50etf_qvix, tries=2)
         return self._slice(normalize_price(raw, "qvix50"))
 
     def qvix_500(self):
-        raw = self._get("qvix500", _require_ak().index_option_500etf_qvix)
+        raw = self._get("qvix500", _require_ak().index_option_500etf_qvix, tries=2)
         return self._slice(normalize_price(raw, "qvix500"))
 
     def _fetch_one(self, kind, name, spec, cfg):
@@ -266,6 +302,8 @@ class DataCatalog:
     def build_master(self, cfg):
         if self.no_proxy:
             print("[data] --no-proxy: ignore HTTP(S)_PROXY for this run")
+        if self.prefer_intl:
+            print("[data] --intl: skip Eastmoney; use Sina + CBOE + Stooq")
         cn = self.cn_hs300()[["date", "cn_close", "cn_ret1"]].sort_values("date")
         jobs = []
         for name, symbol in cfg.get("us", {}).items():

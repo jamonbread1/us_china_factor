@@ -56,13 +56,14 @@ python run_research.py --offline --fast
 python run_research.py --data-only
 ```
 
-加速器 / 日本节点导致东财失败时（日志出现 `ProxyError` 或 `eastmoney.com`）：
+开着加速器、不用东方财富（推荐你现在的环境）：
 
 ```bash
-python run_research.py --no-proxy
+python run_research.py --intl --data-only
+python run_research.py --offline
 ```
 
-`--no-proxy` 会忽略系统 `HTTP(S)_PROXY`，人民币、黄金、原油还会回退到 Stooq。更稳的做法是把 `eastmoney.com` 加进加速器直连，或先关节点把数据拉完，之后用 `--offline`。
+`--intl` 的数据源：沪深300/美股指数/美债走新浪，VIX 走 CBOE，人民币/黄金/原油/行业 ETF 走 Stooq。QVIX 仍会试一次，失败就跳过，不阻塞。数据进 `output/cache/` 和 `output/master_dataset.csv` 后，`--offline` 只做计算。
 
 测试：
 

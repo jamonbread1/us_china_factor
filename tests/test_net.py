@@ -5,6 +5,7 @@ import pandas as pd
 from src.data.net import (
     call_with_proxy_fallback,
     format_fetch_hint,
+    looks_like_dropped_connection,
     looks_like_eastmoney,
     looks_like_proxy_error,
     without_proxy,
@@ -53,7 +54,13 @@ def test_call_retries_direct_after_proxy_error():
 def test_format_hint_mentions_accelerator():
     hint = format_fetch_hint("gold", RuntimeError("ProxyError Unable to connect to proxy"))
     assert "--no-proxy" in hint
-    assert "加速器" in hint
+
+
+def test_remote_disconnect_is_eastmoney_drop():
+    exc = RuntimeError("('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))")
+    assert looks_like_dropped_connection(exc)
+    hint = format_fetch_hint("usdcnh", exc)
+    assert "--intl" in hint
 
 
 def test_stooq_csv_normalizes():

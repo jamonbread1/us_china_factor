@@ -41,6 +41,29 @@ def looks_like_proxy_error(exc: BaseException) -> bool:
     return False
 
 
+def looks_like_dropped_connection(exc: BaseException) -> bool:
+    """东财常见手法：连上后直接掐连接，错误里不一定带 eastmoney 字样。"""
+    text = str(exc).lower()
+    tokens = (
+        "remotedisconnected",
+        "connection aborted",
+        "remote end closed connection",
+        "connection reset by peer",
+        "protocolerror",
+    )
+    if any(tok in text for tok in tokens):
+        return True
+    cur: BaseException | None = exc
+    seen = 0
+    while cur is not None and seen < 6:
+        name = type(cur).__name__.lower()
+        if name in {"remotedisconnected", "protocolerror", "connectionreseterror"}:
+            return True
+        cur = cur.__cause__ or cur.__context__
+        seen += 1
+    return False
+
+
 def looks_like_eastmoney(exc: BaseException) -> bool:
     text = str(exc).lower()
     return any(host in text for host in EASTMONEY_HINT_HOSTS)
@@ -48,11 +71,14 @@ def looks_like_eastmoney(exc: BaseException) -> bool:
 
 def format_fetch_hint(name: str, exc: BaseException) -> str:
     bits = [f"[WARN] skip {name}: {exc}"]
-    if looks_like_proxy_error(exc) or looks_like_eastmoney(exc):
+    if looks_like_proxy_error(exc):
         bits.append(
-            "[hint] 这是代理/东财线路问题，不是因子代码坏了。"
-            "日本加速器节点常把 eastmoney.com 走代理，对端会直接断开。"
-            "可关加速器、把东财加入直连，或重跑: python run_research.py --no-proxy"
+            "[hint] 仍在走系统代理。可关加速器，或: python run_research.py --no-proxy"
+        )
+    elif looks_like_dropped_connection(exc) or looks_like_eastmoney(exc):
+        bits.append(
+            "[hint] 东财主动断开（不是因子代码问题）。关加速器后仍如此，通常是海外 IP "
+            "或并发风控。人民币/黄金/原油请用国际源: python run_research.py --intl"
         )
     return "\n".join(bits)
 

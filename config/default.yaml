@@ -1,6 +1,10 @@
 start_date: "2016-01-01"
 end_date: "2026-08-18"
 
+data:
+  # true = 不请求东方财富，适合开加速器的海外环境
+  prefer_intl: false
+
 target:
   name: "HS300"
   symbol: "sh000300"
