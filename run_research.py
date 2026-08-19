@@ -27,6 +27,11 @@ def main():
     p.add_argument("--fast", action="store_true", help="更快的研究配置，便于迭代")
     p.add_argument("--output", default="output")
     p.add_argument("--workers", type=int, default=6, help="数据拉取线程数")
+    p.add_argument(
+        "--no-proxy",
+        action="store_true",
+        help="忽略 HTTP(S)_PROXY。日本加速器走东财时常需要这个",
+    )
     args = p.parse_args()
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))

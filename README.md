@@ -56,6 +56,14 @@ python run_research.py --offline --fast
 python run_research.py --data-only
 ```
 
+加速器 / 日本节点导致东财失败时（日志出现 `ProxyError` 或 `eastmoney.com`）：
+
+```bash
+python run_research.py --no-proxy
+```
+
+`--no-proxy` 会忽略系统 `HTTP(S)_PROXY`，人民币、黄金、原油还会回退到 Stooq。更稳的做法是把 `eastmoney.com` 加进加速器直连，或先关节点把数据拉完，之后用 `--offline`。
+
 测试：
 
 ```bash
